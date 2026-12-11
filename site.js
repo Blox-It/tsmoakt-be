@@ -81,3 +81,60 @@ if (form) {
   });
   button.disabled = false;
 }
+
+
+// The static site remains crawlable and usable without JS. When available,
+// replace its last build's snapshot with the latest explicitly published offers.
+function publishedStartingPrice(items) {
+  const marked=items.filter(item=>item.homepagePrice===true && Number.isFinite(item.priceAmount));
+  if(!marked.length)return 'Prijs op aanvraag';
+  const cheapest=marked.reduce((a,b)=>a.priceAmount<=b.priceAmount?a:b);
+  return 'Vanaf '+cheapest.price+' p.p.';
+}
+function formulaElement(item) {
+  const make=(tag,cls,value)=>{
+    const node=document.createElement(tag);
+    if(cls)node.className=cls;
+    if(value!==undefined)node.textContent=value;
+    return node;
+  };
+  const article=make('article','formula'), copy=make('div');
+  if(item.group)copy.append(make('span','formula-badge',item.group));
+  copy.append(make('h3','',item.title),make('p','',item.description||''));
+  const price=make('div','formula-price',item.price+' ');
+  price.append(make('small','',item.unit||''));
+  article.append(copy,price);
+  return article;
+}
+async function refreshPublishedCatalog() {
+  const prices=[...document.querySelectorAll('[data-catalog-price]')];
+  const lists=[...document.querySelectorAll('[data-catalog-formulas]')];
+  const slugs=[...new Set([...prices.map(node=>node.dataset.catalogPrice),...lists.map(node=>node.dataset.catalogFormulas)])];
+  if(!slugs.length)return;
+  try {
+    const url=new URL('https://europe-west1-tsmoakt-432c8.cloudfunctions.net/publicCatalog');
+    if(slugs.length===1)url.searchParams.set('slug',slugs[0]);
+    const response=await fetch(url,{cache:'no-store',signal:AbortSignal.timeout(8000)});
+    if(!response.ok)return;
+    const {categories}=await response.json();
+    for(const slug of slugs){
+      const items=categories?.[slug]?.items;
+      if(!Array.isArray(items))continue; // No publication yet: preserve static HTML.
+      if(items.some(item=>!item||typeof item.title!=='string'||typeof item.price!=='string'))continue;
+      const price=publishedStartingPrice(items);
+      prices.filter(node=>node.dataset.catalogPrice===slug).forEach(node=>node.textContent=price);
+      lists.filter(node=>node.dataset.catalogFormulas===slug).forEach(node=>{
+        const elements=items.map(formulaElement);
+        if(!elements.length){
+          const message=document.createElement('p');
+          message.textContent='Vraag ons naar de actuele mogelijkheden en prijzen.';
+          elements.push(message);
+        }
+        node.replaceChildren(...elements);
+      });
+    }
+  } catch(error) {
+    // Network failures never blank the last successfully built website.
+  }
+}
+void refreshPublishedCatalog();

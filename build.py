@@ -8,6 +8,8 @@ import json
 import hashlib
 import re
 import shutil
+import os
+from urllib.request import urlopen
 
 ROOT = Path(__file__).parent.resolve()
 OUT = ROOT / '_site'
@@ -22,6 +24,22 @@ LIVE_HOSTS = ','.join(sorted({BASE.split('://', 1)[1], 'www.' + BASE.split('://'
 
 def read_json(path):
     return json.loads((ROOT / path).read_text())
+
+
+def published_catalog():
+    """Fetch only the public snapshot during GitHub Pages builds, never CRM data."""
+    if os.environ.get('GITHUB_ACTIONS') != 'true' and os.environ.get('TSMOAKT_FETCH_CATALOG') != '1':
+        return {}
+    try:
+        with urlopen('https://europe-west1-tsmoakt-432c8.cloudfunctions.net/publicCatalog', timeout=15) as response:
+            data = json.load(response)['categories']
+        if not isinstance(data, dict):
+            raise ValueError('invalid catalog')
+        return {slug: value['items'] for slug, value in data.items()
+                if slug in SITE['routes'] and isinstance(value, dict) and isinstance(value.get('items'), list)}
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        print(f'Publieke catalogus niet beschikbaar; statische bronbestanden gebruikt: {error}')
+        return {}
 
 
 def esc(value):
@@ -153,7 +171,7 @@ def write(path, content):
 
 
 def category_cards(categories, formulas):
-    return ''.join(f'''<a class="category-card" href="{route(c)}">{image(c['image'],c['title'], '(max-width: 650px) 45vw, (max-width: 900px) 42vw, 280px')}<div class="category-content"><h3>{esc(c['title'])}</h3><p>{esc(c['summary'])}</p><span>{from_price(formulas[c['slug']])}</span><small>Vanaf 30 personen</small><span class="card-action">Bekijk de formules →</span></div></a>''' for c in categories)
+    return ''.join(f'''<a class="category-card" href="{route(c)}">{image(c['image'],c['title'], '(max-width: 650px) 45vw, (max-width: 900px) 42vw, 280px')}<div class="category-content"><h3>{esc(c['title'])}</h3><p>{esc(c['summary'])}</p><span data-catalog-price="{esc(c['slug'])}">{from_price(formulas[c['slug']])}</span><small>Vanaf 30 personen</small><span class="card-action">Bekijk de formules →</span></div></a>''' for c in categories)
 
 
 def faq_html(c):
@@ -182,13 +200,13 @@ def service_page(c, items, categories):
         badge=f'<span class="formula-badge">{esc(x["group"])}</span>' if x.get('group') else ''
         cards.append(f'<article class="formula"><div>{badge}<h3>{esc(x["title"])}</h3><p>{esc(x.get("description",""))}</p></div><div class="formula-price">{esc(x.get("price") or "Prijs op aanvraag")} <small>{esc(x.get("unit", ""))}</small></div></article>')
     h1={'burgers':'Burgercatering voor jouw feest','bbq':'BBQ-catering op maat','paella':'Paella catering op locatie','steak':'Steak-friet catering'}.get(c['slug'], c['title']+' catering')
-    content=f'''<section class="detail-hero"><div class="detail-hero-inner"><div><nav class="breadcrumbs" aria-label="Broodkruimel"><a href="/">Home</a><span aria-hidden="true"> / </span><a href="/#aanbod">Aanbod</a><span aria-hidden="true"> / </span><span aria-current="page">{esc(c['title'])}</span></nav><h1>{esc(h1)}</h1><p>{esc(c['tagline'])}</p><p class="service-from">{price}</p><a class="btn" href="/?formule={quote(c['slug'])}#contact">Vraag een voorstel voor {esc(c['title'].lower())}</a></div>{image(c['image'],c['title'],'(max-width: 650px) 90vw, 400px',True)}</div></section>
+    content=f'''<section class="detail-hero"><div class="detail-hero-inner"><div><nav class="breadcrumbs" aria-label="Broodkruimel"><a href="/">Home</a><span aria-hidden="true"> / </span><a href="/#aanbod">Aanbod</a><span aria-hidden="true"> / </span><span aria-current="page">{esc(c['title'])}</span></nav><h1>{esc(h1)}</h1><p>{esc(c['tagline'])}</p><p class="service-from" data-catalog-price="{esc(c['slug'])}">{price}</p><a class="btn" href="/?formule={quote(c['slug'])}#contact">Vraag een voorstel voor {esc(c['title'].lower())}</a></div>{image(c['image'],c['title'],'(max-width: 650px) 90vw, 400px',True)}</div></section>
 <section class="detail-main"><div class="intro-copy"><h2>{esc(heading)}</h2>{intro}<p>We verzorgen catering vanuit {SITE['locality']}. {esc(SITE['serviceArea'])}. Geef je feestlocatie door bij je aanvraag.</p></div>
-<h2 id="formules">Formules en prijzen</h2><div class="formula-list">{''.join(cards)}</div>{faq_html(c)}
+<h2 id="formules">Formules en prijzen</h2><div class="formula-list" data-catalog-formulas="{esc(c['slug'])}">{''.join(cards)}</div>{faq_html(c)}
 <div class="detail-cta"><div><h2>Bespreek jouw feest met ons</h2><p>Vanaf 30 personen · kleinere groepen in overleg.</p></div><a class="btn" href="/?formule={quote(c['slug'])}#contact">Vraag je voorstel aan</a></div>
 <section class="related"><h2>Ook iets voor jouw gezelschap?</h2><div class="related-links">{''.join(f'<a href="{route(x)}">{esc(x["title"])} →</a>' for x in categories if x['slug']!=c['slug'])}</div></section></section>'''
     title={'burgers':"Burgercatering vanaf 30 personen | T'Smoakt",'bbq':"BBQ-catering vanaf 30 personen | T'Smoakt",'paella':"Paella catering vanaf 30 personen | T'Smoakt",'steak':"Steak-friet catering vanaf 30 personen | T'Smoakt"}.get(c['slug'], c['title']+" vanaf 30 personen | T'Smoakt")
-    desc=f"{c['title']} voor jouw feest, vanuit Moerbeke-Waas. {price} Vanaf 30 personen, kleinere groepen in overleg. Bekijk de formules."
+    desc=f"{c['title']} voor jouw feest, vanuit Moerbeke-Waas. Vanaf 30 personen, kleinere groepen in overleg. Bekijk de actuele formules en prijzen."
     schema=[{'@type':'Service','@id':BASE+route(c)+'#service','name':h1,'url':BASE+route(c),'description':desc,'provider':{'@id':BASE+'/#business'},'serviceType':c['title']},
             {'@type':'BreadcrumbList','itemListElement':[{'@type':'ListItem','position':1,'name':'Home','item':BASE+'/'},{'@type':'ListItem','position':2,'name':c['title'],'item':BASE+route(c)}]}]
     return layout(title,desc,route(c),content,categories,photo=c['image'],schema=schema)
@@ -257,6 +275,10 @@ def build():
     all_categories=read_json('data/categories.json')['items']
     categories=[c for c in all_categories if c.get('active') is not False]
     formulas={c['slug']:read_json(f'data/formulas-{c["slug"]}.json')['items'] for c in categories}
+    for slug, items in published_catalog().items():
+        if slug in formulas:
+            formulas[slug]=items
+            write(f'data/formulas-{slug}.json', json.dumps({'items':items}, ensure_ascii=False))
     write('index.html',home(categories,formulas))
     urls=['/']
     for c in categories:

@@ -110,7 +110,7 @@ Het feestdagenblok op de homepage en de menuknop verwijzen naar het bestaande `/
 
 De actieve cateringformules en elk afzonderlijk kerstgerecht worden verkoopproducten. Portievarianten behouden hun eigen ID, prijs en eenheid. Aankoopprijzen en leveranciers blijven leeg. Bestaande producten, prijzen, deactivaties en aangepaste koppelingen worden behouden; opnieuw uitvoeren maakt geen duplicaten. Websiteformules hebben vaste `id`-velden: behoud die ook bij een eventuele Sheet-import of naamswijziging.
 
-Onder **Formules → Bewerken → Gekoppelde producten** kun je de koppeling aanpassen, ook voor Kerst 2026. Eén portie of formule koppelt standaard aan één verkoopproduct; dit is geen uitgewerkte ingrediëntenreceptuur. CRM-aanpassingen publiceren de websiteprijzen niet automatisch.
+Onder **Formules → Bewerken → Gekoppelde producten** kun je de koppeling aanpassen, ook voor Kerst 2026. Eén portie of formule koppelt standaard aan één verkoopproduct; dit is geen uitgewerkte ingrediëntenreceptuur. CRM-aanpassingen blijven intern tot je de betreffende cateringcategorie publiceert.
 
 Kerstbestellingen met nog lege productselecties worden in de CRM op basis van hun gerecht-ID aan de producten gekoppeld. Bij opslaan worden deze regels vastgelegd; bewust verwijderde regels keren niet terug. De oorspronkelijke bestelregels blijven bewaard. Controletests: `node --test tests/catalog.test.mjs`.
 
@@ -119,3 +119,13 @@ Kerstbestellingen met nog lege productselecties worden in de CRM op basis van hu
 De kolom **Afgewezen** bevat **Alles verwijderen** met een bevestigingsvenster en het volledige aantal, ongeacht een zoekfilter. Annuleren wist niets. Alleen de bij het openen geselecteerde dossiers die op het moment van de transactie nog afgewezen zijn, worden verwijderd. Nieuw afgewezen dossiers vereisen een nieuwe bevestiging. De actie wist de dossierdocumenten definitief; producten, formules, leveranciers en medewerkers blijven behouden.
 
 Transacties verwerken maximaal 200 dossiers tegelijk. Bij een fout meldt de CRM hoeveel dossiers al verwijderd zijn; opnieuw proberen vereist opnieuw bevestiging. Tests: `node --test tests/delete-rejected.test.mjs`; de extra integratietest draait alleen met `FIRESTORE_EMULATOR_HOST` tegen `demo-tsmoakt`.
+
+
+## Cateringformules publiceren vanuit de admin
+
+- **Wijzigingen opslaan** bewaart alleen de aangepaste interne categorieën. **Publiceren op website** (of **Opslaan en publiceren**) maakt uitsluitend de gekozen cateringcategorie publiek.
+- De callable `publishCatalog` leest de opgeslagen CRM-categorie en schrijft via de Admin SDK een veilige snapshot naar `tsmoakt_public_catalog`. Alleen formule-ID, naam, beschrijving, groep, eenheid, prijs, volgorde en vanafprijsmarkering worden opgenomen. Productkoppelingen en interne gegevens worden niet gepubliceerd. Firestore-regels hoeven niet te worden verruimd.
+- `publicCatalog` is een read-only HTTP-endpoint. De publieke website leest bij herladen de gepubliceerde snapshot zonder browsercache. De bestaande statische HTML blijft fallback en wordt bij volgende GitHub Pages-builds met de laatste beschikbare publieke snapshot opgebouwd. Een niet-gepubliceerde categorie behoudt de bestaande websiteformules.
+- Het kerstbestelformulier blijft apart, omdat zijn prijzen ook server-side voor bestellingen gecontroleerd worden.
+- Eerste ingebruikname: publiceer de twee nieuwe Firebase-functies vanuit een geauthenticeerde CLI (`npm ci --prefix functions`, daarna `firebase deploy --only functions:publishCatalog,functions:publicCatalog --project tsmoakt-432c8`). Publiceer daarna de gewenste bestaande categorieën vanuit de admin. Een nieuwe GitHub Pages-build is voor iedere latere wijziging niet nodig.
+- Tests: `node --test tests/*.test.mjs` en `python3 build.py && python3 -m unittest discover -s tests -v`.
