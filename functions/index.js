@@ -1,5 +1,5 @@
 const { onDocumentCreated } = require('firebase-functions/v2/firestore');
-const { onCall, HttpsError } = require('firebase-functions/v2/https');
+const { onCall, onRequest, HttpsError } = require('firebase-functions/v2/https');
 const { defineSecret } = require('firebase-functions/params');
 const { logger } = require('firebase-functions');
 const { initializeApp } = require('firebase-admin/app');
@@ -8,6 +8,7 @@ const nodemailer = require('nodemailer');
 const { priceLines, customerMail, infoMail, contactMails } = require('./mails');
 const { saveContact, reference, ContactError } = require('./contact');
 const { deliverMail, createMailStore } = require('./delivery');
+const { CATERING_SLUGS, validSlug, publicItems } = require('./public-catalog');
 
 initializeApp();
 const db = getFirestore();
@@ -79,4 +80,42 @@ exports.herneemAanvraagMails=onCall({region:'europe-west1',cors,secrets:[SMTP_PA
   try{await sendRequestMails(snapshot,id);}catch{throw new HttpsError('unavailable','Nog niet alle mails konden worden verstuurd. Controleer de mailstatus en probeer later opnieuw.');}
   const updated=(await snapshot.ref.get()).data();
   return {klant:updated.mail_klant,info:updated.mail_info};
+});
+
+
+// Publish an explicit, safe snapshot of one SAVED category. Drafts remain private.
+exports.publishCatalog=onCall({region:'europe-west1',cors,maxInstances:3,timeoutSeconds:30},async request=>{
+  if(request.auth?.token.email!=='kevin@bloxit.be'||!request.auth.token.email_verified)
+    throw new HttpsError('permission-denied','Alleen een beheerder kan formules publiceren.');
+  const slug=request.data?.slug;
+  if(!validSlug(slug))throw new HttpsError('invalid-argument','Ongeldige cateringcategorie.');
+  const source=db.collection('tsmoakt_catalog').doc(slug);
+  const target=db.collection('tsmoakt_public_catalog').doc(slug);
+  return db.runTransaction(async tx=>{
+    const snapshot=await tx.get(source);
+    if(!snapshot.exists)throw new HttpsError('failed-precondition','Sla de formules eerst op.');
+    let items;
+    try{items=publicItems(snapshot.data().formulas);}
+    catch(error){throw new HttpsError('invalid-argument',error.message);}
+    tx.set(target,{items,publishedAt:FieldValue.serverTimestamp()});
+    return {slug,count:items.length};
+  });
+});
+
+// No authentication or database rules expansion needed for this read-only endpoint.
+exports.publicCatalog=onRequest({region:'europe-west1',cors,maxInstances:5,timeoutSeconds:15},async(req,res)=>{
+  res.set('Cache-Control','no-store');
+  if(req.method!=='GET'){res.set('Allow','GET');return res.status(405).json({error:'Method not allowed'});}
+  const slug=req.query.slug;
+  if(slug!==undefined&&!validSlug(slug))return res.status(400).json({error:'Invalid category'});
+  try{
+    const refs=(slug?[slug]:CATERING_SLUGS).map(id=>db.collection('tsmoakt_public_catalog').doc(id));
+    const snapshots=await db.getAll(...refs);
+    const categories={};
+    for(const snap of snapshots)if(snap.exists)categories[snap.id]={items:publicItems(snap.data().items)};
+    return res.json({categories});
+  }catch(error){
+    logger.error('Publieke catalogus ophalen mislukt',{code:error.code||'CATALOG_ERROR'});
+    return res.status(503).json({error:'Catalog unavailable'});
+  }
 });

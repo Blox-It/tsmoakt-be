@@ -1,13 +1,20 @@
 import { websiteCatalog } from './product-catalog.js';
-import { auth, db } from './admin.js';
+import { app, auth, db } from './admin.js';
 import { onAuthStateChanged } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js';
-import { doc, getDoc, setDoc, serverTimestamp } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
+import { doc, getDoc, setDoc, writeBatch, serverTimestamp } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
+
+import { getFunctions, httpsCallable } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-functions.js';
+
+const publishCatalog = httpsCallable(getFunctions(app,'europe-west1'),'publishCatalog',{timeout:30000});
+const publishable = new Set(['burgers','bbq','paella','steak','tapas']);
+const dirtySlugs = new Set(), storedSlugs = new Set();
+let busy = false;
 
 const view = document.createElement('section');
 view.id = 'catalog-view';
 view.className = 'app-view';
 view.hidden = true;
-view.innerHTML = `<div class="catalog-heading"><div><h1>Formules en prijzen</h1><p>Beheer formules en productkoppelingen. Websiteprijzen worden apart gepubliceerd.</p></div><div class="catalog-actions"><span id="catalog-status"></span><button id="save-catalog" class="primary" disabled>Wijzigingen opslaan</button></div></div><div id="catalog-grid" class="catalog-grid"><p>Formules laden…</p></div>`;
+view.innerHTML = `<div class="catalog-heading"><div><h1>Formules en prijzen</h1><p>Opslaan bewaart interne wijzigingen. Publiceer per cateringcategorie om formules en prijzen op de website te wijzigen.</p></div><div class="catalog-actions"><span id="catalog-status" role="status" aria-live="polite"></span><button id="save-catalog" class="primary" disabled>Wijzigingen opslaan</button></div></div><div id="catalog-grid" class="catalog-grid"><p>Formules laden…</p></div>`;
 document.querySelector('main').append(view);
 
 const dialog = document.createElement('dialog');
@@ -26,24 +33,30 @@ const parseLegacyPrice = price => {
 let catalog = [], editing = null, loaded = false, products = [], editingProductLines = [];
 
 function normalizeFormula(formula, index) {
-  const amount = formula.priceAmount ?? parseLegacyPrice(formula.price);
+  const amount = formula.priceOnRequest ? null : (Object.hasOwn(formula,'priceAmount') ? formula.priceAmount : parseLegacyPrice(formula.price));
   return {...formula,id:formula.id || crypto.randomUUID(),order:formula.order ?? (index+1)*10,priceAmount:amount,priceOnRequest:formula.priceOnRequest ?? amount === null,unit:formula.unit || '',productLines:formula.productLines || [],active:formula.active !== false};
 }
 
-function startingPrice(formulas) {
+function startingPrice(formulas, slug) {
   const numeric = formulas.filter(formula => formula.active !== false && !formula.priceOnRequest && Number.isFinite(formula.priceAmount));
   if (!numeric.length) return 'Prijs op aanvraag';
-  const selected = numeric.find(formula => formula.homepagePrice) || numeric.reduce((lowest, formula) => formula.priceAmount < lowest.priceAmount ? formula : lowest);
+  const marked = numeric.filter(formula => formula.homepagePrice);
+  const candidates = marked.length ? marked : (slug==='kerst-2026' ? numeric : []);
+  if (!candidates.length) return 'Prijs op aanvraag';
+  const selected = candidates.reduce((lowest, formula) => formula.priceAmount < lowest.priceAmount ? formula : lowest);
   return `Vanaf ${money(selected.priceAmount)} p.p.`;
 }
 
 function render() {
-  document.querySelector('#catalog-grid').innerHTML = catalog.map(({category,formulas}) => `<article class="catalog-category" data-slug="${esc(category.slug)}"><header><div><span class="catalog-count">${formulas.length} ${formulas.length===1?'formule':'formules'}</span><h2>${esc(category.title)}</h2><p>${esc(category.description || category.summary)}</p></div><strong>${esc(startingPrice(formulas))}</strong></header><div class="formula-list">${formulas.sort((a,b)=>a.order-b.order).map((formula,index)=>`<div class="formula-row"><div class="formula-copy"><div class="formula-title"><h3>${esc(formula.title)}</h3>${formula.group?`<span>${esc(formula.group)}</span>`:''}${formula.homepagePrice?'<span class="homepage-price">Vanafprijs website</span>':''}</div><p>${esc(formula.description)}</p>${formula.productLines?.length?`<small>${formula.productLines.length} gekoppelde producten</small>`:''}</div><div class="formula-price"><strong>${formula.priceOnRequest || !Number.isFinite(formula.priceAmount)?'Prijs op aanvraag':esc(money(formula.priceAmount))}</strong>${formula.unit?`<small>${esc(formula.unit)}</small>`:''}<button class="edit-formula" data-index="${index}">Bewerken</button></div></div>`).join('')}<button class="add-formula" type="button">+ Formule toevoegen</button></div></article>`).join('');
+  document.querySelector('#catalog-grid').innerHTML = catalog.map(({category,formulas}) => `<article class="catalog-category" data-slug="${esc(category.slug)}"><header><div><span class="catalog-count">${formulas.length} ${formulas.length===1?'formule':'formules'}</span><h2>${esc(category.title)}</h2><p>${esc(category.description || category.summary)}</p></div><strong>${esc(startingPrice(formulas,category.slug))}</strong></header><div class="formula-list">${formulas.sort((a,b)=>a.order-b.order).map((formula,index)=>`<div class="formula-row"><div class="formula-copy"><div class="formula-title"><h3>${esc(formula.title)}</h3>${formula.group?`<span>${esc(formula.group)}</span>`:''}${formula.homepagePrice?'<span class="homepage-price">Vanafprijs website</span>':''}</div><p>${esc(formula.description)}</p>${formula.productLines?.length?`<small>${formula.productLines.length} gekoppelde producten</small>`:''}</div><div class="formula-price"><strong>${formula.priceOnRequest || !Number.isFinite(formula.priceAmount)?'Prijs op aanvraag':esc(money(formula.priceAmount))}</strong>${formula.unit?`<small>${esc(formula.unit)}</small>`:''}<button class="edit-formula" data-index="${index}">Bewerken</button></div></div>`).join('')}<button class="add-formula" type="button">+ Formule toevoegen</button>${publishable.has(category.slug)?`<button class="publish-category primary" type="button">${dirtySlugs.has(category.slug)?'Opslaan en publiceren':'Publiceren op website'}</button>`:''}</div></article>`).join('');
   document.querySelectorAll('.catalog-category').forEach(card => {
     const item = catalog.find(entry => entry.category.slug === card.dataset.slug);
     card.querySelectorAll('.edit-formula').forEach(button => button.onclick = () => openEditor(item, Number(button.dataset.index)));
     card.querySelector('.add-formula').onclick = () => openEditor(item, -1);
+    const publish = card.querySelector('.publish-category');
+    if(publish)publish.onclick = () => publishCategory(item);
   });
+  updateControls();
   window.dispatchEvent(new CustomEvent('tsmoakt:catalog',{detail:catalog}));
 }
 
@@ -57,6 +70,7 @@ async function loadCatalog() {
   const christmas = await (await fetch('../data/kerst-2026.json',{cache:'no-cache'})).json();
   catalog = await Promise.all(websiteCatalog(categories,files,christmas).map(async item=>{
     const stored=await getDoc(doc(db,'tsmoakt_catalog',item.id));
+    if(stored.exists())storedSlugs.add(item.id);
     return stored.exists()
       ? {category:{...item.category,...stored.data().category},formulas:(stored.data().formulas||[]).map(normalizeFormula)}
       : {category:item.category,formulas:item.formulas.map(normalizeFormula)};
@@ -111,7 +125,7 @@ document.querySelector('#formula-form').onsubmit = event => {
   const formula = {...editing.formula,title:fields.title.value.trim(),description:fields.description.value.trim(),group:fields.group.value.trim(),unit:fields.unit.value.trim(),priceAmount:Number.isFinite(amount)?amount:null,priceOnRequest:fields.priceOnRequest.checked || !Number.isFinite(amount),homepagePrice:fields.homepagePrice.checked,productLines:editingProductLines};
   if (formula.homepagePrice) editing.item.formulas.forEach(other => other.homepagePrice = false);
   if (editing.index < 0) editing.item.formulas.push(formula); else editing.item.formulas[editing.index] = formula;
-  document.querySelector('#save-catalog').disabled = false;
+  dirtySlugs.add(editing.item.category.slug);
   dialog.close();
   render();
 };
@@ -119,23 +133,52 @@ document.querySelector('#formula-form').onsubmit = event => {
 document.querySelector('#remove-formula').onclick = () => {
   if (!confirm('Deze formule verwijderen?')) return;
   editing.item.formulas.splice(editing.index,1);
-  document.querySelector('#save-catalog').disabled = false;
+  dirtySlugs.add(editing.item.category.slug);
   dialog.close();
   render();
 };
 
-document.querySelector('#save-catalog').onclick = async event => {
-  const button = event.currentTarget;
-  button.disabled = true;
-  document.querySelector('#catalog-status').textContent = 'Opslaan…';
+function updateControls() {
+  document.querySelector('#save-catalog').disabled = busy || !loaded || !dirtySlugs.size;
+  view.querySelectorAll('.edit-formula,.add-formula,.publish-category').forEach(button=>button.disabled=busy);
+}
+function catalogStatus(message) {document.querySelector('#catalog-status').textContent=message;}
+function catalogDocument(item) {return {category:item.category,formulas:item.formulas,updatedAt:serverTimestamp()};}
+function markSaved(slug){dirtySlugs.delete(slug);storedSlugs.add(slug);}
+
+document.querySelector('#save-catalog').onclick = async () => {
+  if(busy||!dirtySlugs.size)return;
+  busy=true;updateControls();catalogStatus('Opslaan…');
   try {
-    await Promise.all(catalog.map(item => setDoc(doc(db,'tsmoakt_catalog',item.category.slug),{category:item.category,formulas:item.formulas,updatedAt:serverTimestamp()})));
-    document.querySelector('#catalog-status').textContent = 'Opgeslagen in Firestore';
+    const changed=catalog.filter(item=>dirtySlugs.has(item.category.slug));
+    const batch=writeBatch(db);
+    for(const item of changed)batch.set(doc(db,'tsmoakt_catalog',item.category.slug),catalogDocument(item));
+    await batch.commit();
+    for(const item of changed)markSaved(item.category.slug);
+    catalogStatus('Intern opgeslagen. Gebruik Publiceren op website om de website bij te werken.');
   } catch(error) {
-    button.disabled = false;
-    document.querySelector('#catalog-status').textContent = `Opslaan mislukt: ${error.message}`;
-  }
+    catalogStatus('Opslaan mislukt: '+error.message);
+  } finally {busy=false;render();}
 };
+
+async function publishCategory(item) {
+  const slug=item.category.slug;
+  if(busy||!publishable.has(slug))return;
+  busy=true;updateControls();catalogStatus(item.category.title+' publiceren…');
+  let saved=false;
+  try {
+    // Only save this category, never unrelated drafts or the Christmas menu.
+    if(dirtySlugs.has(slug)||!storedSlugs.has(slug)){
+      await setDoc(doc(db,'tsmoakt_catalog',slug),catalogDocument(item));
+      markSaved(slug);
+    }
+    saved=true;
+    const {data}=await publishCatalog({slug});
+    catalogStatus(item.category.title+' gepubliceerd ('+data.count+' formules). Herlaad de website.');
+  } catch(error) {
+    catalogStatus((saved?'Intern opgeslagen, maar publicatie mislukt: ':'Opslaan mislukt: ')+error.message);
+  } finally {busy=false;render();}
+}
 
 onAuthStateChanged(auth,user => {
   if (user && !loaded) loadCatalog().catch(error => document.querySelector('#catalog-grid').innerHTML = `<p class="catalog-error">${esc(error.message)}</p>`);

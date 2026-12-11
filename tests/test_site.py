@@ -42,17 +42,21 @@ class PublicSiteTests(unittest.TestCase):
     def test_homepage_has_real_links_and_prices_without_js(self):
         text=self.read('index.html');page=Page(text)
         for href in ['/hamburgers/','/bbq/','/paella/','/steak/']:self.assertIn(href,page.links)
-        self.assertIn('Vanaf € 9,00 p.p.',text)
+        burger_items=json.loads(self.read('data/formulas-burgers.json'))['items']
+        self.assertIn(build.from_price(burger_items),text)
+        self.assertIn('data-catalog-price="burgers"',text)
         self.assertNotIn('/tapas/',page.links)
     def test_every_service_has_metadata_formulas_and_minimum(self):
         titles=set()
-        for slug,price in [('hamburgers','9,00'),('bbq','10,00'),('paella','17,50'),('steak','18,00')]:
+        for slug,category in [('hamburgers','burgers'),('bbq','bbq'),('paella','paella'),('steak','steak')]:
             text=self.read(f'{slug}/index.html');page=Page(text)
             self.assertEqual(page.h1,1)
             self.assertEqual(page.canonical,[f'https://tsmoakt.be/{slug}/'])
             self.assertIn('Onze cateringformules gelden vanaf 30 personen.',text); self.assertIn('Kleinere groepen zijn mogelijk in overleg',text)
-            self.assertIn('Vanaf € '+price+' p.p.',text)
-            self.assertIn('class="formula"',text)
+            items=json.loads(self.read(f'data/formulas-{category}.json'))['items']
+            self.assertIn(build.from_price(items),text)
+            self.assertIn(f'data-catalog-formulas="{category}"',text)
+            if any(item.get('active') is not False for item in items):self.assertIn('class="formula"',text)
             self.assertTrue(page.meta.get('description'))
             self.assertNotIn(page.meta['og:title'],titles);titles.add(page.meta['og:title'])
             graph=page.schemas[0]['@graph']
